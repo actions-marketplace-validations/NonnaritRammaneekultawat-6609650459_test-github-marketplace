@@ -12,6 +12,12 @@ New installations use three isolated jobs for both JavaScript/Jest and AngularJS
    and result artifact, publishes reports, and saves generated test files to the
    same PR branch using GitHub APIs. `persist_tests: true` enables this behavior.
 
+For JavaScript, generation includes changed `src/**/*.js` files and source files
+under `src/` that statically import a changed file. The generation artifact keeps
+`changedFiles` and `relatedFiles` separate; both groups receive generated tests and
+are included in per-file coverage and cyclomatic complexity. The report labels the
+two groups separately. The action caps the combined scope at 20 source files.
+
 The report job needs `contents: write`, `pull-requests: write`, and `checks: write`.
 Organization/repository policies or branch protections can deny these operations;
 failures are reported, never bypassed. There is no direct push to the default branch,
@@ -61,6 +67,10 @@ optional per-file statements thresholds. Low coverage fails the coverage check e
 when all tests pass. Failed tests remain failed even with 100% coverage. Missing
 coverage evidence is unavailable, never a pass. No assertions or app source are
 rewritten to obtain a passing result.
+
+JavaScript reports show statements, branches, functions and lines for the whole
+project and each analyzed file. Only statements are currently used for the configured
+coverage gate; the other three metrics are informational.
 
 Reports are saved under `coverage/quality-gate/`: `coverage-summary.json`, `lcov.info`,
 `index.html` and `result.json`. The workflow artifact includes these files. SonarCloud

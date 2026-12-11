@@ -112,7 +112,9 @@ test('isolated JavaScript phases generate reviewable tests and run real Jest cov
     fs.writeFileSync('jest.config.cjs',"module.exports={collectCoverageFrom:['src/**/*.js'],testEnvironment:'node'};");
     fs.writeFileSync('config_cov.json',JSON.stringify({global:80,files:{}}));
     fs.symlinkSync(path.join(original,'node_modules'),path.join(root,'node_modules'),'junction');
-    const api=async route=>({encoding:'base64',content:fs.readFileSync(route.includes('config_cov')?'config_cov.json':'src/math.js').toString('base64')});
+    const api=async route=>route==='/repos/user/app/git/trees/head?recursive=1'
+      ? {truncated:false,tree:[{type:'blob',path:'src/math.js'}]}
+      : ({encoding:'base64',content:fs.readFileSync(route.includes('config_cov')?'config_cov.json':'src/math.js').toString('base64')});
     const options={api,repository:'user/app',head:'head',files:[{filename:'src/math.js',status:'modified'}],
       classify:async()=>({review:{status:'clean',findings:'clean'}}),
       generateText:async()=>"const sum=require('../../src/math'); test('adds',()=>expect(sum(1,2)).toBe(3));",template:'{{code}} {{relative_path}}'};
@@ -123,19 +125,38 @@ test('isolated JavaScript phases generate reviewable tests and run real Jest cov
     let summary=phases.checks('head','success',()=>({status:'complete',isSecure:true}));
     assert.equal(summary.success,true,JSON.stringify(summary));
     assert.equal(summary.tests.passed,1);assert.equal(summary.coverageMet,true);
+    assert.equal(summary.tests.cases[0].expected,'3');
+    assert.equal(summary.tests.cases[0].actual,'3');
     const {api:publish,calls}=apiFixture();
     await publishTests(publish,'user/app',1,'head',generated.files,'success');
     assert.ok(calls.find(c=>c.method==='POST'&&c.route.endsWith('/git/trees')).body.tree[0].path.startsWith('Test/quality-gate/'));
     await phases.generate({...options,classify:async()=>({review:{status:'unavailable',findings:'AI unavailable'}})});
     summary=phases.checks('head','success',()=>({status:'complete',isSecure:true}));
-    assert.equal(summary.tests.status,'passed');assert.equal(summary.success,false);
-    assert.ok(summary.aiErrors.includes('AI unavailable'));
+    assert.equal(summary.tests.status,'passed');assert.equal(summary.success,true);
+    assert.equal(Object.values(summary.classifications)[0].review.status,'unavailable');
     await phases.generate({...options,files:[]});
     summary=phases.checks('head','success',()=>({status:'complete',isSecure:true}));
     assert.equal(summary.testOrigin,'existing');
     assert.equal(summary.tests.passed,1);
     assert.equal(summary.success,true);
     assert.throws(()=>phases.read('different-head'),/stale/);
+
+    fs.writeFileSync('src/math.js', 'module.exports = (a,b) => { if (a < 0) return 0; return a+b; };');
+    for (const [files, proposal, required, source, passed] of [
+      [{},95,95,'AI recommendation',false],
+      [{'src/math.js':50},95,50,'Project override',true],
+      [{},101,50,'Project default',true]
+    ]) {
+      fs.writeFileSync('config_cov.json',JSON.stringify({global:50,files}));
+      const data=await phases.generate({...options,
+        classify:async()=>({importance:'critical',min_coverage_threshold:proposal,review:{status:'clean',findings:'clean'}})});
+      assert.equal(data.classifications['src/math.js'].targetCoverage,required);
+      summary=phases.checks('head','success',()=>({status:'complete',isSecure:true}));
+      assert.equal(summary.tests.status,'passed');
+      assert.ok(summary.coverage.statements.pct >= 50);
+      assert.deepEqual(summary.fileStatus['src/math.js'],{actual:summary.coverage.statements.pct,importance:'critical',required,source,pass:passed});
+      assert.equal(summary.success,passed);
+    }
   } finally {
     process.chdir(original);
     if(fs.existsSync(path.join(root,'node_modules'))) fs.unlinkSync(path.join(root,'node_modules'));
